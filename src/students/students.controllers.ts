@@ -19,9 +19,62 @@ import { type Actor, CurrentUser, Perms, Public, can } from '../common/auth.js';
 import { csv, guardDb, paginate, parseCsv, pick } from '../common/crud.js';
 import { AcademicYear, Application, Enrollment, Guardian, SchoolClass, Student } from '../entities/school.js';
 
-const STUDENT_FIELDS = { fields: ['firstName', 'lastName', 'gender', 'dateOfBirth', 'nationality', 'address', 'status', 'preparedBy', 'notes'] };
-const GUARDIAN_FIELDS = { fields: ['fullName', 'relationship', 'phone', 'email', 'address', 'isPrimary'] };
-const CSV_COLUMNS = ['regNo', 'firstName', 'lastName', 'gender', 'dateOfBirth', 'nationality', 'address', 'class', 'status', 'guardianName', 'guardianRelationship', 'guardianPhone', 'guardianEmail', 'preparedBy'];
+/** Fields of the school's registration form (SDMS) beyond the basic identity. */
+const FORM_FIELDS = [
+  'disability',
+  'province',
+  'district',
+  'sector',
+  'cell',
+  'village',
+  'previousSchool',
+  'previousSchoolSdmsCode',
+  'previousSchoolProvince',
+  'previousSchoolDistrict',
+  'previousSchoolSector',
+  'personality',
+  'chronicIllness',
+  'diet',
+  'insurance',
+  'legalRepresentative',
+  'legalRepresentativeName',
+];
+const STUDENT_FIELDS = {
+  fields: ['firstName', 'lastName', 'gender', 'dateOfBirth', 'nationality', 'address', 'registrationDate', ...FORM_FIELDS, 'status', 'preparedBy', 'notes'],
+};
+const GUARDIAN_FIELDS = { fields: ['fullName', 'relationship', 'nationalId', 'phone', 'email', 'address', 'isPrimary'] };
+const PARENT_FIELDS = { fields: ['fullName', 'nationalId', 'phone', 'email'] };
+const PARENTS = [
+  ['father', 'Father', 'FATHER'],
+  ['mother', 'Mother', 'MOTHER'],
+  ['guardian', 'Guardian', 'GUARDIAN'],
+] as const;
+const CSV_COLUMNS = [
+  'regNo',
+  'firstName',
+  'lastName',
+  'gender',
+  'dateOfBirth',
+  'nationality',
+  'address',
+  'class',
+  'status',
+  'fatherName',
+  'fatherId',
+  'fatherPhone',
+  'fatherEmail',
+  'motherName',
+  'motherId',
+  'motherPhone',
+  'motherEmail',
+  'guardianName',
+  'guardianRelationship',
+  'guardianPhone',
+  'guardianEmail',
+  ...FORM_FIELDS,
+  'registrationDate',
+  'preparedBy',
+];
 
 @Controller('students')
 export class StudentsController {
@@ -46,13 +99,20 @@ export class StudentsController {
 
   @Get()
   @Perms('students.view')
-  list(@Query() q: Record<string, string>) {
-    return paginate(
+  async list(@Query() q: Record<string, string>) {
+    const page = await paginate(
       this.students,
       q,
-      { relations: ['currentClass', 'currentClass.level'], search: ['firstName', 'lastName', 'regNo'], filters: { status: 'status', gender: 'gender', section: 'level.section' }, defaultSort: ['lastName', 'ASC'] },
+      {
+        relations: ['currentClass', 'currentClass.level', 'enteredBy'],
+        search: ['firstName', 'lastName', 'regNo'],
+        filters: { status: 'status', gender: 'gender', section: 'level.section', enteredById: 'enteredBy.id' },
+        defaultSort: ['lastName', 'ASC'],
+      },
       this.filter(q),
     );
+    // Everyone who can see students sees who registered each of them (name only).
+    return { ...page, items: page.items.map((s) => ({ ...s, enteredBy: s.enteredBy ? { id: s.enteredBy.id, fullName: s.enteredBy.fullName } : null })) };
   }
 
   @Get('export')
@@ -70,8 +130,25 @@ export class StudentsController {
       '﻿' +
       csv(
         items.map((s) => {
-          const g = s.guardians?.find((x) => x.isPrimary) ?? s.guardians?.[0];
-          return { ...s, class: s.currentClass?.name, guardianName: g?.fullName, guardianRelationship: g?.relationship, guardianPhone: g?.phone, guardianEmail: g?.email };
+          const rel = (r: string) => s.guardians?.find((x) => x.relationship.toLowerCase() === r);
+          const [father, mother] = [rel('father'), rel('mother')];
+          const g = s.guardians?.find((x) => x !== father && x !== mother);
+          return {
+            ...s,
+            class: s.currentClass?.name,
+            fatherName: father?.fullName,
+            fatherId: father?.nationalId,
+            fatherPhone: father?.phone,
+            fatherEmail: father?.email,
+            motherName: mother?.fullName,
+            motherId: mother?.nationalId,
+            motherPhone: mother?.phone,
+            motherEmail: mother?.email,
+            guardianName: g?.fullName,
+            guardianRelationship: g?.relationship,
+            guardianPhone: g?.phone,
+            guardianEmail: g?.email,
+          };
         }),
         CSV_COLUMNS,
       )
@@ -103,14 +180,23 @@ export class StudentsController {
   async register(body: Record<string, unknown>, actor: Actor) {
     const data = pick(body, STUDENT_FIELDS) as Partial<Student>;
     if (!String(data.firstName ?? '').trim() || !String(data.lastName ?? '').trim()) throw new BadRequestException('First and last name are required');
+    if (!data.registrationDate) data.registrationDate = new Date().toISOString().slice(0, 10);
     const student = await guardDb(async () =>
       this.students.save(
         this.students.create({ ...data, regNo: String(body.regNo ?? '').trim() || (await this.nextRegNo()), enteredBy: { id: actor.id }, preparedBy: data.preparedBy || actor.fullName }),
       ),
     );
     await this.enroll(student, body.classId as string);
-    const g = (body.guardian ?? {}) as Record<string, unknown>;
-    if (String(g.fullName ?? '').trim()) await this.guardians.save(this.guardians.create({ ...pick(g, GUARDIAN_FIELDS), student, isPrimary: true }));
+    // Father, mother and guardian as on the registration form. The legal representative is the primary contact.
+    const people: Partial<Guardian>[] = [];
+    for (const [key, relationship, code] of PARENTS) {
+      const p = (body[key] ?? {}) as Record<string, unknown>;
+      if (!String(p.fullName ?? '').trim()) continue;
+      const custom = key === 'guardian' && String(p.relationship ?? '').trim();
+      people.push({ ...pick(p, PARENT_FIELDS), relationship: custom || relationship, isPrimary: student.legalRepresentative === code });
+    }
+    if (people.length && !people.some((p) => p.isPrimary)) people[0].isPrimary = true;
+    if (people.length) await this.guardians.save(people.map((p) => this.guardians.create({ ...p, student })));
     return student;
   }
 
@@ -120,11 +206,16 @@ export class StudentsController {
     return this.register(body ?? {}, actor);
   }
 
-  /** CSV import. Rows are validated first; nothing is saved if any row is invalid. */
+  /**
+   * Import from the Excel file (sent as rows, one object per line of the sheet) or from CSV text.
+   * Rows are validated first; nothing is saved if any row is invalid.
+   */
   @Post('import')
   @Perms('students.transfer')
-  async import(@Body() body: { csv: string }, @CurrentUser() actor: Actor) {
-    const rows = parseCsv(String(body?.csv ?? ''));
+  async import(@Body() body: { csv?: string; rows?: Record<string, unknown>[] }, @CurrentUser() actor: Actor) {
+    const rows: Record<string, string>[] = Array.isArray(body?.rows)
+      ? body.rows.map((r) => Object.fromEntries(Object.entries(r ?? {}).map(([k, v]) => [k.trim(), v == null ? '' : String(v).trim()])))
+      : parseCsv(String(body?.csv ?? ''));
     if (!rows.length) throw new BadRequestException('The file has no rows. Expected columns: ' + CSV_COLUMNS.join(', '));
     if (rows.length > 1000) throw new BadRequestException('Import at most 1000 students at a time');
     const classes = await this.classes.find();
@@ -133,6 +224,7 @@ export class StudentsController {
       if (!r.firstName || !r.lastName) errors.push(`Row ${i + 2}: firstName and lastName are required`);
       if (r.class && !classes.some((c) => c.name.toLowerCase() === r.class.toLowerCase())) errors.push(`Row ${i + 2}: class "${r.class}" does not exist`);
       if (r.dateOfBirth && !/^\d{4}-\d{2}-\d{2}$/.test(r.dateOfBirth)) errors.push(`Row ${i + 2}: dateOfBirth must be YYYY-MM-DD`);
+      if (r.registrationDate && !/^\d{4}-\d{2}-\d{2}$/.test(r.registrationDate)) errors.push(`Row ${i + 2}: registrationDate must be YYYY-MM-DD`);
     });
     if (errors.length) throw new BadRequestException({ message: 'Import rejected, fix these rows and try again', errors: errors.slice(0, 30) });
     let created = 0;
@@ -143,6 +235,9 @@ export class StudentsController {
           dateOfBirth: r.dateOfBirth || null,
           status: r.status || 'ACTIVE',
           classId: classes.find((c) => c.name.toLowerCase() === (r.class ?? '').toLowerCase())?.id,
+          registrationDate: r.registrationDate || null,
+          father: { fullName: r.fatherName, nationalId: r.fatherId, phone: r.fatherPhone, email: r.fatherEmail },
+          mother: { fullName: r.motherName, nationalId: r.motherId, phone: r.motherPhone, email: r.motherEmail },
           guardian: { fullName: r.guardianName, relationship: r.guardianRelationship, phone: r.guardianPhone, email: r.guardianEmail },
         },
         actor,
@@ -223,6 +318,19 @@ export class StudentsController {
 const APPLICATION_FIELDS = {
   fields: ['childFirstName', 'childLastName', 'gender', 'dateOfBirth', 'nationality', 'levelApplied', 'guardianName', 'relationship', 'guardianPhone', 'guardianEmail', 'address', 'message'],
 };
+/** The other answers of the online registration form (the school's SDMS form), kept with the application. */
+const APPLICATION_FORM_KEYS = [
+  ...FORM_FIELDS,
+  'fatherName',
+  'fatherId',
+  'fatherPhone',
+  'fatherEmail',
+  'motherName',
+  'motherId',
+  'motherPhone',
+  'motherEmail',
+  'guardianName',
+];
 
 @Controller('applications')
 export class ApplicationsController {
@@ -241,7 +349,12 @@ export class ApplicationsController {
       if (!String(data[f] ?? '').trim()) throw new BadRequestException(`${f} is required`);
     for (const [k, v] of Object.entries(data)) if (typeof v !== 'string' && v !== null) throw new BadRequestException(`${k} must be text`);
     for (const [k, v] of Object.entries(data)) if (typeof v === 'string' && v.length > 2000) throw new BadRequestException(`${k} is too long`);
-    const saved = await guardDb(() => this.apps.save(this.apps.create(data)));
+    const form: Record<string, string> = {};
+    for (const key of APPLICATION_FORM_KEYS) {
+      const v = (body?.form as Record<string, unknown> | undefined)?.[key];
+      if (typeof v === 'string' && v.trim()) form[key] = v.trim().slice(0, 300);
+    }
+    const saved = await guardDb(() => this.apps.save(this.apps.create({ ...data, form })));
     return { id: saved.id, message: 'Your application has been received. The school will contact you.' };
   }
 
@@ -271,8 +384,11 @@ export class ApplicationsController {
     if (app.status === 'APPROVED') throw new BadRequestException('This application was already approved');
     const from = app.status;
     if (body.status === 'APPROVED') {
+      const f = app.form ?? {};
+      const online = Object.keys(f).length > 0;
       const student = await this.students.register(
         {
+          ...Object.fromEntries(FORM_FIELDS.filter((k) => f[k]).map((k) => [k, f[k]])),
           firstName: app.childFirstName,
           lastName: app.childLastName,
           gender: app.gender,
@@ -281,7 +397,20 @@ export class ApplicationsController {
           address: app.address,
           preparedBy: `Online application (${app.guardianName})`,
           classId: body.classId,
-          guardian: { fullName: app.guardianName, relationship: app.relationship, phone: app.guardianPhone, email: app.guardianEmail, address: app.address },
+          ...(online
+            ? {
+                father: { fullName: f.fatherName, nationalId: f.fatherId, phone: f.fatherPhone, email: f.fatherEmail },
+                mother: { fullName: f.motherName, nationalId: f.motherId, phone: f.motherPhone, email: f.motherEmail },
+                guardian: { fullName: f.guardianName, phone: f.guardianName === app.guardianName ? app.guardianPhone : '' },
+              }
+            : {
+                [/^father$/i.test(app.relationship) ? 'father' : /^mother$/i.test(app.relationship) ? 'mother' : 'guardian']: {
+                  fullName: app.guardianName,
+                  relationship: app.relationship,
+                  phone: app.guardianPhone,
+                  email: app.guardianEmail,
+                },
+              }),
         },
         actor,
       );

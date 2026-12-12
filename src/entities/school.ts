@@ -26,6 +26,8 @@ export class Level extends Base {
   @Column({ unique: true }) name: string;
   @Column() section: string;
   @Column({ default: 0 }) sortOrder: number;
+  /** Which report booklet this level uses (see academics/report-templates.ts). */
+  @Column({ default: '' }) reportTemplate: string;
 }
 
 @Entity('classes')
@@ -42,11 +44,14 @@ export class Subject extends Base {
   @Column({ default: '' }) code: string;
 }
 
+/** A teacher teaches a subject in a level (P1, P2…), whatever its streams. A teacher can hold many. */
 @Entity('teacher_assignments')
-@Unique(['teacher', 'schoolClass', 'subject', 'academicYear'])
+@Unique(['teacher', 'level', 'subject', 'academicYear'])
 export class TeacherAssignment extends Base {
   @ManyToOne(() => User, { nullable: false, onDelete: 'CASCADE' }) teacher: Relation<User>;
-  @ManyToOne(() => SchoolClass, { nullable: false, onDelete: 'CASCADE' }) schoolClass: Relation<SchoolClass>;
+  @ManyToOne(() => Level, { nullable: true, onDelete: 'CASCADE' }) level: Relation<Level> | null;
+  /** Before December 2026 assignments pointed at one class; kept only to carry old rows over. */
+  @ManyToOne(() => SchoolClass, { nullable: true, onDelete: 'CASCADE' }) schoolClass: Relation<SchoolClass> | null;
   @ManyToOne(() => Subject, { nullable: false, onDelete: 'CASCADE' }) subject: Relation<Subject>;
   @ManyToOne(() => AcademicYear, { nullable: false, onDelete: 'CASCADE' }) academicYear: Relation<AcademicYear>;
 }
@@ -72,6 +77,26 @@ export class Student extends Base {
   @Column({ type: 'date', nullable: true }) dateOfBirth: string | null;
   @Column({ default: 'Rwandan' }) nationality: string;
   @Column({ default: '' }) address: string;
+  // The fields below follow the school's paper registration form (SDMS).
+  @Column({ type: 'date', nullable: true }) registrationDate: string | null;
+  @Column({ default: '' }) disability: string;
+  @Column({ default: '' }) province: string;
+  @Column({ default: '' }) district: string;
+  @Column({ default: '' }) sector: string;
+  @Column({ default: '' }) cell: string;
+  @Column({ default: '' }) village: string;
+  @Column({ default: '' }) previousSchool: string;
+  @Column({ default: '' }) previousSchoolSdmsCode: string;
+  @Column({ default: '' }) previousSchoolProvince: string;
+  @Column({ default: '' }) previousSchoolDistrict: string;
+  @Column({ default: '' }) previousSchoolSector: string;
+  @Column({ default: '' }) personality: string;
+  @Column({ default: '' }) chronicIllness: string;
+  @Column({ default: '' }) diet: string;
+  @Column({ default: '' }) insurance: string;
+  /** Who signed the declaration: FATHER, MOTHER or GUARDIAN. */
+  @Column({ default: '' }) legalRepresentative: string;
+  @Column({ default: '' }) legalRepresentativeName: string;
   @Column({ default: 'ACTIVE' }) status: 'ACTIVE' | 'SUSPENDED' | 'LEFT' | 'GRADUATED';
   @ManyToOne(() => SchoolClass, { nullable: true, onDelete: 'SET NULL' }) currentClass: Relation<SchoolClass> | null;
   /** Who prepared/collected the registration information (e.g. Secretary). */
@@ -88,6 +113,7 @@ export class Guardian extends Base {
   @ManyToOne(() => Student, (s) => s.guardians, { nullable: false, onDelete: 'CASCADE' }) student: Relation<Student>;
   @Column() fullName: string;
   @Column({ default: '' }) relationship: string;
+  @Column({ default: '' }) nationalId: string;
   @Column({ default: '' }) phone: string;
   @Column({ default: '' }) email: string;
   @Column({ default: '' }) address: string;
@@ -121,6 +147,8 @@ export class Application extends Base {
   @Column({ default: 'NEW' }) status: 'NEW' | 'FOLLOW_UP' | 'APPROVED' | 'REJECTED';
   @Column({ default: '' }) staffNotes: string;
   @Column({ type: 'varchar', nullable: true }) studentId: string | null;
+  /** The rest of the registration form (parents, residence, previous school, health) as filled in online. */
+  @Column({ type: 'jsonb', default: () => "'{}'" }) form: Record<string, string>;
 }
 
 @Entity('documents')

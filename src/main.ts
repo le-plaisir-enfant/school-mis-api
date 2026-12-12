@@ -11,8 +11,10 @@ async function bootstrap() {
   app.use(cookieParser());
   app.useBodyParser('json', { limit: '2mb' });
   app.set('trust proxy', 'loopback'); // real client IP when behind the Next.js proxy
-  // The frontend proxies /api to this server, so browsers never call it cross-origin.
-  app.enableCors({ origin: process.env.FRONTEND_URL ?? 'http://localhost:3000', credentials: true });
+  // The MIS frontend proxies /api to this server. The public website is on its own address and
+  // calls the public endpoints directly, so it is allowed too (WEBSITE_URL, comma separated for several).
+  const origins = [process.env.FRONTEND_URL ?? 'http://localhost:3000', ...(process.env.WEBSITE_URL ?? 'http://localhost:3001').split(',')].map((o) => o.trim().replace(/\/$/, '')).filter(Boolean);
+  app.enableCors({ origin: origins, credentials: true });
   await app.listen(process.env.PORT ?? 4000);
 }
 await bootstrap();

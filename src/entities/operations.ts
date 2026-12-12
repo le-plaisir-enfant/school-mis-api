@@ -4,7 +4,10 @@ import { AcademicYear, Guardian, SchoolClass, Student, Subject, Term } from './s
 
 export type SheetStatus = 'DRAFT' | 'SUBMITTED' | 'REJECTED' | 'VERIFIED';
 
-/** One assessment for one class + subject + term, owned by the assigned teacher. */
+/** The two assessments of a term. Subjects marked once per term (nursery, appreciations) only use EXAM. */
+export const ASSESSMENTS = ['MIDTERM', 'EXAM'] as const;
+
+/** One assessment (mid-term test or exam) for one class + subject + term, owned by the assigned teacher. */
 @Entity('mark_sheets')
 @Unique(['schoolClass', 'subject', 'term', 'assessment'])
 export class MarkSheet extends Base {
@@ -40,6 +43,9 @@ export class ReportBatch extends Base {
   @Column({ default: '' }) decisionNote: string;
   @Column({ default: '' }) generatedByName: string;
   @Column({ type: 'jsonb', default: {} }) data: unknown;
+  /** When the links to the approved cards were last sent to the parents. */
+  @Column({ type: 'timestamptz', nullable: true }) sentAt: Date | null;
+  @Column({ default: '' }) sentByName: string;
 }
 
 @Entity('student_attendance')
@@ -64,6 +70,8 @@ export class TeacherAttendance extends Base {
   @Column({ default: 'PRESENT' }) status: 'PRESENT' | 'ABSENT' | 'LATE' | 'PERMISSION';
   @Column({ default: '' }) note: string;
   @Column({ default: '' }) recordedByName: string;
+  /** The moment this teacher's status was marked (or last changed). */
+  @Column({ type: 'timestamptz', nullable: true }) recordedAt: Date | null;
 }
 
 @Entity('fee_structures')
@@ -71,7 +79,10 @@ export class FeeStructure extends Base {
   @Column() name: string;
   @Column({ default: 'Tuition' }) category: string;
   @Column(money) amount: number;
+  /** Level names this fee applies to, comma separated (e.g. "P4,P5"). Empty means every class. */
   @Column({ default: '' }) section: string;
+  /** ONCE (e.g. registration), YEARLY, or TERMLY (charged again each term). */
+  @Column({ default: 'YEARLY' }) frequency: 'ONCE' | 'YEARLY' | 'TERMLY';
   @ManyToOne(() => Term, { nullable: true, onDelete: 'SET NULL' }) term: Relation<Term> | null;
 }
 
@@ -92,6 +103,8 @@ export class Payment extends Base {
   @Column(money) amount: number;
   @Column({ default: 'CASH' }) method: string;
   @Column({ default: '' }) reference: string;
+  /** The school bank account that received the money, when not cash. */
+  @Column({ default: '' }) account: string;
   @Column({ type: 'date' }) paidOn: string;
   @Column({ default: '' }) note: string;
   @Column({ default: '' }) receivedByName: string;
@@ -167,9 +180,16 @@ export class CalendarEvent extends Base {
 @Entity('cms_contents')
 export class CmsContent extends Base {
   @Index() @Column() type: 'NEWS' | 'ANNOUNCEMENT' | 'PROGRAM' | 'LEADERSHIP' | 'EVENT';
+  /** Date and time as shown on the website, e.g. "25th October 2026" and "At 8:00 am". */
+  @Column({ default: '' }) dateLabel: string;
+  @Column({ default: '' }) timeLabel: string;
+  /** Extra pictures (the photo gallery of an event). */
+  @Column({ type: 'jsonb', default: () => "'[]'" }) images: string[];
   @Column() title: string;
   @Column({ default: '' }) summary: string;
   @Column({ type: 'text', default: '' }) body: string;
+  /** Programs: what the program offers, one point per line. */
+  @Column({ type: 'text', default: '' }) details: string;
   @Column({ default: '' }) imageUrl: string;
   @Column({ default: 'en' }) language: string;
   @Column({ default: 'DRAFT' }) status: 'DRAFT' | 'PUBLISHED';

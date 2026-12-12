@@ -16,7 +16,7 @@ import { DataSource, Repository } from 'typeorm';
 import { type Actor, CurrentUser, Perms } from '../common/auth.js';
 import { csv, guardDb, paginate } from '../common/crud.js';
 import { Budget, Charge, Expense, FeeStructure, Payment } from '../entities/operations.js';
-import { AcademicYear, Student } from '../entities/school.js';
+import { AcademicYear, Student, Term } from '../entities/school.js';
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const amountOf = (v: unknown) => {
@@ -35,6 +35,7 @@ export class FinanceController {
     @InjectRepository(FeeStructure) private fees: Repository<FeeStructure>,
     @InjectRepository(Student) private students: Repository<Student>,
     @InjectRepository(AcademicYear) private years: Repository<AcademicYear>,
+    @InjectRepository(Term) private terms: Repository<Term>,
     private db: DataSource,
   ) {}
 
@@ -59,25 +60,46 @@ export class FinanceController {
   /** Apply a fee structure to every active student of a class. */
   @Post('charges/bulk')
   @Perms('finance.manage')
-  async bulk(@Body() body: { feeStructureId: string; classId: string; dueDate?: string }, @CurrentUser() actor: Actor) {
-    const fee = await this.fees.findOne({ where: { id: body?.feeStructureId }, relations: { term: true } }).catch(() => null);
-    if (!fee || !body.classId) throw new BadRequestException('Choose a fee structure and a class');
+  async bulk(
+    @Body() body: { feeStructureId?: string; feeStructureIds?: string[]; classId: string; termId?: string; dueDate?: string },
+    @CurrentUser() actor: Actor,
+  ) {
+    const ids = [...new Set([...(Array.isArray(body?.feeStructureIds) ? body.feeStructureIds : []), body?.feeStructureId].filter((v): v is string => typeof v === 'string' && !!v))];
+    if (!ids.length || !body.classId) throw new BadRequestException('Choose at least one fee and a class');
+    const fees = await this.fees.find({ where: ids.map((id) => ({ id })), relations: { term: true } }).catch(() => []);
+    if (fees.length !== ids.length) throw new BadRequestException('One of the chosen fees no longer exists');
     const students = await this.students.find({ where: { currentClass: { id: body.classId }, status: 'ACTIVE' } });
     if (!students.length) throw new BadRequestException('This class has no active students');
-    const description = fee.term ? `${fee.name} – ${fee.term.name}` : fee.name;
-    // Skip students already charged the same item for the same term.
-    const already = await this.charges
-      .createQueryBuilder('c')
-      .select('c.studentId', 'studentId')
-      .where('c.description = :description', { description })
-      .andWhere(fee.term ? 'c.termId = :termId' : 'c.termId IS NULL', { termId: fee.term?.id })
-      .getRawMany<{ studentId: string }>();
-    const skip = new Set(already.map((a) => a.studentId));
-    const rows = students
-      .filter((s) => !skip.has(s.id))
-      .map((s) => this.charges.create({ student: s, term: fee.term, description, amount: fee.amount, dueDate: DATE.test(body.dueDate ?? '') ? body.dueDate! : null, createdByName: actor.fullName }));
-    await this.charges.save(rows);
-    return { charged: rows.length, skipped: students.length - rows.length };
+    const chosenTerm = body.termId
+      ? await this.terms.findOne({ where: { id: body.termId }, relations: { academicYear: true } }).catch(() => null)
+      : await this.terms.findOne({ where: { isCurrent: true }, relations: { academicYear: true } });
+    const year = chosenTerm?.academicYear ?? (await this.years.findOne({ where: { isCurrent: true } }));
+    const dueDate = DATE.test(body.dueDate ?? '') ? body.dueDate! : null;
+
+    let charged = 0;
+    let skipped = 0;
+    await this.db.transaction(async (tx) => {
+      for (const fee of fees) {
+        // Termly fees are charged once per term, yearly fees once per academic year, one-off fees once ever.
+        const term = fee.frequency === 'TERMLY' ? (fee.term ?? chosenTerm) : fee.term;
+        if (fee.frequency === 'TERMLY' && !term) throw new BadRequestException(`Choose the term for “${fee.name}”`);
+        const description = term ? `${fee.name} – ${term.name}` : fee.frequency === 'YEARLY' && year ? `${fee.name} – ${year.name}` : fee.name;
+        const already = await tx
+          .createQueryBuilder(Charge, 'c')
+          .select('c.studentId', 'studentId')
+          .where('c.description = :description', { description })
+          .andWhere(term ? 'c.termId = :termId' : 'c.termId IS NULL', { termId: term?.id })
+          .getRawMany<{ studentId: string }>();
+        const skip = new Set(already.map((a) => a.studentId));
+        const rows = students
+          .filter((s) => !skip.has(s.id))
+          .map((s) => tx.create(Charge, { student: s, term: term ?? null, description, amount: fee.amount, dueDate, createdByName: actor.fullName }));
+        await tx.save(rows);
+        charged += rows.length;
+        skipped += students.length - rows.length;
+      }
+    });
+    return { charged, skipped, students: students.length, fees: fees.length };
   }
 
   @Delete('charges/:id')
@@ -122,6 +144,7 @@ export class FinanceController {
             amount,
             method: body.method || 'CASH',
             reference: body.reference ?? '',
+            account: body.account ?? '',
             paidOn,
             note: body.note ?? '',
             receivedByName: actor.fullName,

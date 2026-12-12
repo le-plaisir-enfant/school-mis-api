@@ -3,6 +3,7 @@ import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { createObserveModule } from '@nestjs/observe';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { ReportTemplatesController, TeacherAssignmentsController } from './academics/assignments.controller.js';
 import { MarksController, ReportCardsController } from './academics/marks.controllers.js';
 import { AuditController, RolesController, SettingsController, UsersController } from './admin/admin.controllers.js';
 import { AttendanceController, TeacherAttendanceController } from './attendance/attendance.controllers.js';
@@ -15,6 +16,7 @@ import { AuthGuard } from './common/auth.js';
 import { DashboardController } from './dashboard.controller.js';
 import * as core from './entities/core.js';
 import * as operations from './entities/operations.js';
+import { WebsiteController } from './website/website.controllers.js';
 import * as school from './entities/school.js';
 import { FinanceController } from './finance/finance.controller.js';
 import { RESOURCE_CONTROLLERS } from './resources.js';
@@ -55,6 +57,7 @@ export const ENTITIES = exported.filter((v): v is new () => object => typeof v =
     TypeOrmModule.forFeature(ENTITIES),
   ],
   controllers: [
+    WebsiteController,
     AuthController,
     UsersController,
     RolesController,
@@ -65,6 +68,8 @@ export const ENTITIES = exported.filter((v): v is new () => object => typeof v =
     ApplicationsController,
     MarksController,
     ReportCardsController,
+    TeacherAssignmentsController,
+    ReportTemplatesController,
     AttendanceController,
     TeacherAttendanceController,
     FinanceController,

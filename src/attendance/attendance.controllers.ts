@@ -5,7 +5,7 @@ import { type Actor, CurrentUser, Perms, can } from '../common/auth.js';
 import { guardDb } from '../common/crud.js';
 import { User } from '../entities/core.js';
 import { StudentAttendance, TeacherAttendance } from '../entities/operations.js';
-import { Student, TeacherAssignment } from '../entities/school.js';
+import { SchoolClass, Student, TeacherAssignment } from '../entities/school.js';
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const STUDENT_STATUSES = ['PRESENT', 'ABSENT', 'LATE', 'EXCUSED'];
@@ -20,14 +20,19 @@ export class AttendanceController {
     @InjectRepository(StudentAttendance) private records: Repository<StudentAttendance>,
     @InjectRepository(Student) private students: Repository<Student>,
     @InjectRepository(TeacherAssignment) private assignments: Repository<TeacherAssignment>,
+    @InjectRepository(SchoolClass) private classes: Repository<SchoolClass>,
   ) {}
 
+  /** A teacher records attendance only for a class and a subject they are assigned to. */
   private async assertTeaches(actor: Actor, classId: string, subjectId: string) {
     if (can(actor, 'academics.manage')) return;
-    const ok = await this.assignments
-      .findOne({ where: { teacher: { id: actor.id }, schoolClass: { id: classId }, subject: { id: subjectId }, academicYear: { isCurrent: true } } })
-      .catch(() => null);
-    if (!ok) throw new ForbiddenException('You can only record attendance for lessons you teach');
+    const cls = await this.classes.findOne({ where: { id: classId } }).catch(() => null);
+    const ok =
+      cls &&
+      (await this.assignments
+        .findOne({ where: { teacher: { id: actor.id }, level: { id: cls.level.id }, subject: { id: subjectId }, academicYear: { isCurrent: true } } })
+        .catch(() => null));
+    if (!ok) throw new ForbiddenException('You can only record attendance for the classes and subjects assigned to you');
   }
 
   /** The register for one lesson: every active student with their saved status, if any. */
@@ -83,11 +88,15 @@ export class AttendanceController {
     return { saved: body.rows.length };
   }
 
-  /** History for one student or one class over a date range, with totals. */
+  /**
+   * History over a date range, with totals. Filters: student, class, subject, teacher, status, lesson.
+   * Someone who can only record attendance (a teacher) sees the lessons they recorded themselves.
+   */
   @Get('history')
-  @Perms('attendance.view')
-  async history(@Query() q: Record<string, string>) {
-    if (!q.studentId && !q.classId) throw new BadRequestException('Choose a student or a class');
+  @Perms('attendance.view', 'attendance.record')
+  async history(@Query() q: Record<string, string>, @CurrentUser() actor: Actor) {
+    const dated = DATE.test(q.from ?? '') || DATE.test(q.to ?? '');
+    if (!q.studentId && !q.classId && !dated) throw new BadRequestException('Choose a class, a student or a period');
     const qb = this.records
       .createQueryBuilder('a')
       .leftJoinAndSelect('a.student', 's')
@@ -98,6 +107,12 @@ export class AttendanceController {
       .addOrderBy('a.lesson', 'ASC');
     if (q.studentId) qb.andWhere('s.id = :sid', { sid: q.studentId });
     if (q.classId) qb.andWhere('c.id = :cid', { cid: q.classId });
+    if (q.subjectId) qb.andWhere('sub.id = :subid', { subid: q.subjectId });
+    if (q.teacherId) qb.andWhere('t.id = :tid', { tid: q.teacherId });
+    if (STUDENT_STATUSES.includes(q.status)) qb.andWhere('a.status = :status', { status: q.status });
+    if (Number(q.lesson) > 0) qb.andWhere('a.lesson = :lesson', { lesson: Number(q.lesson) });
+    if (q.search?.trim()) qb.andWhere("(s.lastName || ' ' || s.firstName || ' ' || s.lastName || ' ' || s.regNo) ILIKE :search", { search: `%${q.search.trim()}%` });
+    if (!can(actor, 'attendance.view')) qb.andWhere('t.id = :me', { me: actor.id });
     if (DATE.test(q.from ?? '')) qb.andWhere('a.date >= :from', { from: q.from });
     if (DATE.test(q.to ?? '')) qb.andWhere('a.date <= :to', { to: q.to });
     const rows = await qb.take(5000).getMany();
@@ -151,7 +166,10 @@ export class TeacherAttendanceController {
     const by = new Map(saved.map((r) => [r.teacher.id, r]));
     return {
       recorded: saved.length > 0,
-      rows: teachers.map((t) => ({ teacherId: t.id, name: t.fullName, status: by.get(t.id)?.status ?? 'PRESENT', note: by.get(t.id)?.note ?? '' })),
+      rows: teachers.map((t) => {
+        const r = by.get(t.id);
+        return { teacherId: t.id, name: t.fullName, status: r?.status ?? 'PRESENT', note: r?.note ?? '', recorded: !!r, recordedAt: r ? (r.recordedAt ?? r.updatedAt) : null, recordedByName: r?.recordedByName ?? '' };
+      }),
     };
   }
 
@@ -161,19 +179,37 @@ export class TeacherAttendanceController {
     if (!DATE.test(body?.date ?? '') || !Array.isArray(body.rows) || !body.rows.length) throw new BadRequestException('Date and attendance rows are required');
     if (body.date > new Date(Date.now() + 86400_000).toISOString().slice(0, 10)) throw new BadRequestException('Attendance cannot be recorded for a future date');
     if (body.rows.some((r) => !TEACHER_STATUSES.includes(r.status))) throw new BadRequestException('Invalid attendance status');
-    await guardDb(() =>
-      this.records.upsert(
-        body.rows.map((r) => ({
-          teacher: { id: r.teacherId },
-          date: body.date,
-          status: r.status as TeacherAttendance['status'],
-          note: String(r.note ?? '').slice(0, 200),
-          recordedByName: actor.fullName,
-        })),
-        ['teacher', 'date'],
-      ),
-    );
-    return { saved: body.rows.length };
+    // The time is kept per teacher: a row that did not change keeps the moment it was first marked.
+    const saved = await this.records.find({ where: { date: body.date }, relations: { teacher: true } });
+    const before = new Map(saved.map((r) => [r.teacher.id, r]));
+    const now = new Date();
+    const changed = body.rows
+      .map((r) => ({ teacherId: r.teacherId, status: r.status as TeacherAttendance['status'], note: String(r.note ?? '').slice(0, 200) }))
+      .filter((r) => before.get(r.teacherId)?.status !== r.status || before.get(r.teacherId)?.note !== r.note);
+    if (changed.length)
+      await guardDb(() =>
+        this.records.upsert(
+          changed.map((r) => ({ teacher: { id: r.teacherId }, date: body.date, status: r.status, note: r.note, recordedByName: actor.fullName, recordedAt: now })),
+          ['teacher', 'date'],
+        ),
+      );
+    return { saved: body.rows.length, changed: changed.length, recordedAt: now };
+  }
+
+  /** Every record with the date and time it was marked and by whom, for the Head Teacher to follow up. */
+  @Get('log')
+  @Perms('teacher_attendance.view', 'teacher_attendance.manage')
+  async log(@Query() q: Record<string, string>) {
+    const qb = this.records.createQueryBuilder('a').leftJoinAndSelect('a.teacher', 't').orderBy('a.date', 'DESC').addOrderBy('t.fullName', 'ASC');
+    if (DATE.test(q.from ?? '')) qb.andWhere('a.date >= :from', { from: q.from });
+    if (DATE.test(q.to ?? '')) qb.andWhere('a.date <= :to', { to: q.to });
+    if (q.teacherId) qb.andWhere('t.id = :tid', { tid: q.teacherId });
+    if (TEACHER_STATUSES.includes(q.status)) qb.andWhere('a.status = :status', { status: q.status });
+    const rows = await guardDb(() => qb.take(1000).getMany());
+    return {
+      totals: tally(rows, TEACHER_STATUSES),
+      records: rows.map((r) => ({ id: r.id, date: r.date, teacherId: r.teacher.id, teacher: r.teacher.fullName, status: r.status, note: r.note, recordedAt: r.recordedAt ?? r.updatedAt, recordedByName: r.recordedByName })),
+    };
   }
 
   /** Monthly statistics per teacher: days present, absent, late, approved permissions. */

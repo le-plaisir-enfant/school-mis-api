@@ -104,7 +104,7 @@ export interface CrudConfig<T> extends ListOptions {
 
 export function pick(body: Record<string, unknown>, cfg: Pick<CrudConfig<unknown>, 'fields' | 'refs'>) {
   const out: Record<string, unknown> = {};
-  for (const f of cfg.fields) if (body[f] !== undefined) out[f] = body[f] === '' && /date|At$|On$/i.test(f) ? null : body[f];
+  for (const f of cfg.fields) if (body[f] !== undefined) out[f] = body[f] === '' && (/date/i.test(f) || /(At|On)$/.test(f)) && !/Label$/.test(f) ? null : body[f]; // empty dates (dueDate, startsAt, paidOn) become NULL; "…Label", "description" and "section" stay text
   for (const [rel, key] of Object.entries(cfg.refs ?? {})) {
     if (body[key] !== undefined) out[rel] = body[key] ? { id: body[key] } : null;
   }

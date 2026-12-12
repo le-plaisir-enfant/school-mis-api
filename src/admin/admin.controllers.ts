@@ -17,7 +17,7 @@ import { Repository } from 'typeorm';
 import { AuthService } from '../auth/auth.service.js';
 import { type Actor, CurrentUser, Perms } from '../common/auth.js';
 import { guardDb, paginate } from '../common/crud.js';
-import { ALL_PERMISSIONS, PERMISSION_GROUPS } from '../common/permissions.js';
+import { ALL_PERMISSIONS, PERMISSION_GROUPS, SUPER_ADMIN_ONLY } from '../common/permissions.js';
 import { AuditLog, Role, Setting, User } from '../entities/core.js';
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -156,7 +156,7 @@ export class RolesController {
     if (body.permissions !== undefined) {
       if (!Array.isArray(body.permissions) || body.permissions.some((p) => !ALL_PERMISSIONS.includes(p)))
         throw new BadRequestException('Unknown permission in list');
-      out.permissions = [...new Set(body.permissions as string[])];
+      out.permissions = [...new Set(body.permissions as string[])].filter((p) => !SUPER_ADMIN_ONLY.includes(p));
     }
     return out;
   }
@@ -177,6 +177,8 @@ export class RolesController {
     if (!role) throw new NotFoundException('Role not found');
     const data = this.clean(body);
     if (role.key === 'SUPER_ADMIN' && data.permissions) throw new BadRequestException('Super Admin always keeps every permission');
+    // Managing the public website stays with the Super Admin alone.
+    if (data.permissions) data.permissions = data.permissions.filter((p) => !SUPER_ADMIN_ONLY.includes(p));
     return this.roles.save(Object.assign(role, data));
   }
 

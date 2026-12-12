@@ -46,7 +46,7 @@ export class AuthController {
       username: user.username,
       email: user.email,
       role: { key: user.role.key, name: user.role.name, scope: user.role.scope },
-      permissions: user.role.permissions,
+      permissions: actor.permissions,
     };
   }
 

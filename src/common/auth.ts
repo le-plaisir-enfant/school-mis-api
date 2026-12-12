@@ -12,6 +12,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import jwt from 'jsonwebtoken';
 import { Repository } from 'typeorm';
 import { User } from '../entities/core.js';
+import { effectivePermissions } from './permissions.js';
 
 export const COOKIE = 'mis_session';
 export const jwtSecret = () => {
@@ -72,7 +73,7 @@ export class AuthGuard implements CanActivate {
       fullName: user.fullName,
       roleKey: user.role.key,
       scope: user.role.scope,
-      permissions: user.role.permissions,
+      permissions: effectivePermissions(user.role),
     };
     req.actor = actor;
 

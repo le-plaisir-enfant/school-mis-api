@@ -1,126 +1,101 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# École Le Plaisir d'Enfant — MIS API
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+NestJS + TypeORM + PostgreSQL backend for the school MIS. The MIS frontend (`school-mis-frontend`) and the public website (`school-website`) both talk to it.
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
-
-## Description
-
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
-
-## Project setup
+## Run it
 
 ```bash
-$ npm install
+npm install
+cp .env.example .env      # then fill in DB_PASSWORD, JWT_SECRET, SUPER_ADMIN_PASSWORD
+npm run start:dev
 ```
 
-## Compile and run the project
+The API listens on http://localhost:4000 under `/api`. It needs a PostgreSQL database named `mis_db` (see `.env`). On first start it creates the tables, the default roles, the first Super Admin, the class levels, subjects and the current academic year.
+
+## Test accounts
+
+**For local development and staging only. Never enable these on the production server.**
+
+Sign in on the MIS login page with either the email or the username.
+
+### Super Admin
+
+Created on first start from `SUPER_ADMIN_EMAIL` and `SUPER_ADMIN_PASSWORD` in `.env`.
+
+| Role | Email | Username | Password |
+| --- | --- | --- | --- |
+| Super Admin | `superadmin@leplaisir.local` | `superadmin` | `Lpe-CYRWMJJp7` |
+
+The password above is the one used on the current development machine. A new installation gets whatever you put in its own `.env`.
+
+### One account per role
+
+Created on start when `SEED_TEST_USERS=true` is set in `.env`. They all share one password: **`Test@12345`**
+
+| Role | Email | Username |
+| --- | --- | --- |
+| Admin | `admin@leplaisir.local` | `admin` |
+| School Director | `director@leplaisir.local` | `director` |
+| Head Teacher | `headteacher@leplaisir.local` | `headteacher` |
+| Academic Administrator (whole school) | `academic.admin@leplaisir.local` | `academic.admin` |
+| Academic Administrator (Lower Primary) | `lower.admin@leplaisir.local` | `lower.admin` |
+| Academic Administrator (Upper Primary) | `upper.admin@leplaisir.local` | `upper.admin` |
+| Teacher | `teacher@leplaisir.local` | `teacher` |
+| Accountant | `accountant@leplaisir.local` | `accountant` |
+| Secretary | `secretary@leplaisir.local` | `secretary` |
+| Other Staff | `staff@leplaisir.local` | `staff` |
+
+Notes:
+
+- Existing accounts are never overwritten. If you change a test account's password in the MIS, it keeps the new one.
+- Five wrong passwords lock an account for 15 minutes. Wait, or reset the password, to get back in.
+- The `@leplaisir.local` addresses are not real mailboxes. Without SMTP settings, emails (invitations, reset codes) are printed in the server log instead of being sent.
+- Marks and report cards go through these hands: `teacher` enters the mid-term test and the exam and submits them → `lower.admin` or `upper.admin` verifies them (`academic.admin` for nursery and baby care) → `academic.admin` generates the report cards and submits them → `headteacher` approves → `academic.admin` sends the cards to the parents.
+- Only the Super Admin manages the public website (Website/CMS). Only the Super Admin and `admin` assign teachers to classes and subjects.
+- Messages to parents with the report card link are not really sent yet: they are saved under Parent Messages with the status `SIMULATED` until an SMS/WhatsApp service is connected (see `send` in `src/academics/marks.controllers.ts`).
+- To remove the test accounts, set `SEED_TEST_USERS=false` and delete them from **Users** in the MIS.
+
+## Test data
+
+**For local development and staging only.** With the backend running and `SEED_TEST_USERS=true`:
 
 ```bash
-# development
-$ npm run start
-
-# watch mode
-$ npm run start:dev
-
-# production mode
-$ npm run start:prod
+npm run seed:test
 ```
 
-## Run tests
+It fills every part of the MIS through the API, signed in as the test accounts:
+
+- 12 teachers (`teacher`, `teacher2` … `teacher12`, password `Test@12345`), one class teacher per class who teaches every lesson of the class's report booklet, and a full timetable. `teacher` has P4 A.
+- 8 pupils per class with their parents, 8 website applications (approved, follow up, rejected, new).
+- Term fees charged to every pupil, payments (paid, instalments, partly paid, unpaid, one voided), expenses and budgets.
+- Mid-term and exam marks for the current term in every state, and report cards: Baby Care, Nursery 1, Nursery 3 and P2 approved; P4 approved and sent to the parents; P1 waiting for the Head Teacher; P5 ready to generate; P3 and P6 still with marks to verify; Nursery 2 in draft. Attendance for pupils and teachers.
+- Staff files, notices, tasks, calendar events, messages to parents and documents. Website items (drafts) are added only when the Super Admin's sign-in is given: `SUPER_ADMIN_LOGIN=email:password npm run seed:test`.
+
+It does nothing when 20 or more students already exist (`npm run seed:test -- --force` adds another set). `npm run seed:test -- --marks` only adds teacher assignments, marks and report cards for the pupils already there. To start again from nothing, empty the database and restart the backend.
+
+## Report cards
+
+The lessons and maximum marks of each class come from the school's report booklets 2026-2027, written down in `src/academics/report-templates.ts` (Crèche, Nursery 1-2, Nursery 3, P1, P2-P3, P4-P6). Each level points at its booklet under **Academics → Levels**. A term has two assessments, the mid-term test and the exam; nursery lessons and the "other subjects" are marked once a term. The annual figures on a card are the sum of the terms.
+
+## Environment variables
+
+| Variable | Purpose |
+| --- | --- |
+| `PORT` | API port (default 4000) |
+| `FRONTEND_URL` | Address of the MIS frontend, allowed by CORS |
+| `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` | PostgreSQL connection |
+| `DB_SYNC` | `true` lets TypeORM create and update tables on start |
+| `JWT_SECRET` | Signs the session cookie; use a long random value |
+| `SUPER_ADMIN_EMAIL`, `SUPER_ADMIN_PASSWORD` | First account, created only when there are no users |
+| `SEED_TEST_USERS` | `true` creates the test accounts above |
+| `SMTP_*` | Optional email sending |
+
+## Scripts
 
 ```bash
-# unit tests
-$ npm run test
-
-# e2e tests
-$ npm run test:e2e
-
-# test coverage
-$ npm run test:cov
+npm run start:dev    # watch mode
+npm run build        # compile to dist/
+npm run start:prod   # run the compiled build
+npm run seed:test    # load test data (see above)
+npm test             # unit tests
 ```
-
-## Deployment
-
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
-
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
-
-```bash
-$ npm install -g @nestjs/mau
-$ mau deploy
-```
-
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
-
-## Observability
-
-In production applications, observability is essential for understanding how your system behaves, detecting issues early, and maintaining reliable performance.
-
-[NestJS Observe](https://observe.nestjs.com) automatically instruments your NestJS application, giving you deep visibility into your system with minimal setup:
-
-- **Distributed tracing:** Follow requests across services and understand how they flow through your system.
-- **Waterfall analysis:** Visualize request execution and identify slow operations, bottlenecks, and unexpected delays.
-- **Performance analysis:** Analyze application performance in real time and quickly pinpoint areas that need optimization.
-- **Metrics:** Track key application and infrastructure metrics to understand system health and performance trends.
-- **Logging:** Centralize and correlate logs with traces and other telemetry to make debugging easier.
-- **Error tracking:** Detect errors quickly and investigate their root causes with the surrounding context.
-- **SLA monitoring:** Track service-level objectives and identify when your application is approaching or exceeding defined thresholds.
-- **Alarms and alerts:** Set up alerts for critical errors, performance degradation, SLA violations, and other anomalies so your team can react quickly.
-
-This project is already instrumented. To connect it, run this and approve the code it prints at [observe.nestjs.com/link](https://observe.nestjs.com/link) - signing up for free if you have no account:
-
-```bash
-$ npx @nestjs/observe link
-```
-
-It writes the app key and secret into `.env` and makes every `nest start` script (`start`, `start:dev`, `start:debug`) load it. In production, set `OBSERVE_APP_KEY` and `OBSERVE_APP_SECRET` in the environment instead.
-
-Or do it by hand: create an application and an API key at [observe.nestjs.com](https://observe.nestjs.com), and set the pair as `OBSERVE_APP_KEY` and `OBSERVE_APP_SECRET` in the environment the app runs in.
-
-The free plan needs no payment details and covers 300,000 events a month. You can also browse the [live demo](https://www.observe-demo.nestjs.com/dashboard) first - the whole dashboard over a busy service's data, with nothing to install.
-
-## Resources
-
-Check out a few resources that may come in handy when working with NestJS:
-
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Auto-instrument your application with [NestJS Observe](https://observe.nestjs.com). Distributed tracing, metrics, and logging made easy. Error tracking and performance monitoring for your NestJS applications.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
-
-## Support
-
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
-
-## Stay in touch
-
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
-
-## License
-
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
